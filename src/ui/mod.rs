@@ -318,86 +318,42 @@ impl eframe::App for GlassTraceApp {
                         &format!("{}", snap.unique_countries),
                         Color32::from_rgb(16, 185, 129),
                     );
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("Minimize to Tray")
-                            .on_hover_text(
-                                "Hide window to Windows System Tray and keep recording in background",
-                            )
-                            .clicked()
-                        {
-                            hide_to_tray = true;
-                        }
-                        if ui
-                            .button(format!("Theme: {}", self.theme.label()))
-                            .on_hover_text("Switch between Charcoal Black and Obsidian Navy themes")
-                            .clicked()
-                        {
-                            toggle_theme = true;
-                        }
-                        if ui.button("Export JSON").clicked() {
-                            export_json = true;
-                        }
-                        if ui.button("Export CSV").clicked() {
-                            export_csv = true;
-                        }
-                        if ui
-                            .button(format!("PC Origin: {}", snap.home_label))
-                            .on_hover_text("Change your PC's origin location on the world map")
-                            .clicked()
-                        {
-                            self.show_origin_window = !self.show_origin_window;
-                            self.custom_origin_label = snap.home_label.clone();
-                            self.custom_origin_lat = format!("{:.4}", snap.home_lat);
-                            self.custom_origin_lon = format!("{:.4}", snap.home_lon);
-                        }
-                    });
                 });
 
-                // Second compact status line: capture backend badge + interfaces + map reset + toast
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let badge_col = if snap.backend.raw_capture_active {
-                        Color32::from_rgb(16, 185, 129)
-                    } else {
-                        Color32::from_rgb(245, 158, 11)
-                    };
-                    ui.label(
-                        RichText::new(format!("[* ] {}", snap.backend.backend_name))
-                            .strong()
-                            .size(11.0)
-                            .color(badge_col),
-                    )
-                    .on_hover_text(&snap.backend.elevation_note);
-
-                    ui.label(
-                        RichText::new(format!("- {}", snap.backend.elevation_note))
-                            .size(10.5)
-                            .color(Color32::from_rgb(148, 163, 184)),
-                    );
-
-                    if snap.backend.raw_packets_captured > 0 {
-                        ui.label(
-                            RichText::new(format!(
-                                " | Raw Packets: {}",
-                                snap.backend.raw_packets_captured
-                            ))
-                            .monospace()
-                            .size(10.5)
-                            .color(Color32::from_rgb(148, 163, 184)),
-                        );
+                // Second row: PC Origin, Export CSV/JSON, Theme, Minimize to Tray + status toast
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!("PC Origin: {}", snap.home_label))
+                        .on_hover_text("Change your PC's origin location on the world map")
+                        .clicked()
+                    {
+                        self.show_origin_window = !self.show_origin_window;
+                        self.custom_origin_label = snap.home_label.clone();
+                        self.custom_origin_lat = format!("{:.4}", snap.home_lat);
+                        self.custom_origin_lon = format!("{:.4}", snap.home_lon);
                     }
-
-                    if !snap.backend.active_interfaces.is_empty() {
-                        ui.label(
-                            RichText::new(format!(
-                                " | NICs: {}",
-                                snap.backend.active_interfaces.join(", ")
-                            ))
-                            .size(10.5)
-                            .color(Color32::from_rgb(100, 116, 139)),
-                        );
+                    if ui.button("Export CSV").clicked() {
+                        export_csv = true;
+                    }
+                    if ui.button("Export JSON").clicked() {
+                        export_json = true;
+                    }
+                    if ui
+                        .button(format!("Theme: {}", self.theme.label()))
+                        .on_hover_text("Switch between Charcoal Black and Obsidian Navy themes")
+                        .clicked()
+                    {
+                        toggle_theme = true;
+                    }
+                    if ui
+                        .button("Minimize to Tray")
+                        .on_hover_text(
+                            "Hide window to Windows System Tray and keep recording in background",
+                        )
+                        .clicked()
+                    {
+                        hide_to_tray = true;
                     }
 
                     if let Some((ref msg, when)) = self.toast_msg {
