@@ -156,7 +156,7 @@ impl eframe::App for GlassTraceApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.tray.supported && !self.allow_exit {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.tray.hide_main_window();
                 self.hidden_to_tray = true;
                 return;
             } else if let Ok(mut guard) = self.state.write() {
@@ -624,7 +624,7 @@ impl eframe::App for GlassTraceApp {
             apply_theme(ctx, self.theme);
         }
         if hide_to_tray {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.tray.hide_main_window();
             self.hidden_to_tray = true;
         }
         if let Some((lat, lon, label)) = new_origin_update {

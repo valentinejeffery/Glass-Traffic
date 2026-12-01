@@ -41,6 +41,13 @@ impl TrayHandle {
         }
     }
 
+    /// Hide the main PacketAtlas window directly via Win32 ShowWindow(SW_HIDE)
+    /// while recording its HWND so clicking the tray icon restores it instantly.
+    pub fn hide_main_window(&self) {
+        #[cfg(windows)]
+        windows_tray::hide_main_window();
+    }
+
     pub fn take_show(&self) -> bool {
         self.show_requested.swap(false, Ordering::SeqCst)
     }
@@ -58,21 +65,24 @@ impl TrayHandle {
 mod windows_tray {
     use eframe::egui;
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-        GetCursorPos, GetMessageW, LoadIconW, LoadImageW, PostQuitMessage, RegisterClassW,
-        SetForegroundWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, IDI_APPLICATION,
-        IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-        TPM_RETURNCMD, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-        WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage,
+        CW_USEDEFAULT, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
+        SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_APP,
+        WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        WS_OVERLAPPEDWINDOW,
     };
 
     const WM_TRAYICON: u32 = WM_APP + 1;
@@ -88,9 +98,68 @@ mod windows_tray {
     }
 
     static TRAY_STATE: OnceLock<TrayState> = OnceLock::new();
+    /// Cached HWND of the main PacketAtlas desktop window (stored as isize for Atomic safety).
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    /// Cached HWND of our hidden tray message window so we don't confuse it with the main window.
+    static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe extern "system" fn enum_find_main_window(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+        if hwnd as isize == TRAY_HWND.load(Ordering::SeqCst) {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != GetCurrentProcessId() {
+            return 1;
+        }
+        let mut title_buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+            if title.contains("PacketAtlas") {
+                MAIN_HWND.store(hwnd as isize, Ordering::SeqCst);
+                return 0; // Stop enumerating
+            }
+        }
+        1
+    }
+
+    fn resolve_main_hwnd() -> HWND {
+        let cached = MAIN_HWND.load(Ordering::SeqCst);
+        if cached != 0 {
+            return cached as HWND;
+        }
+        unsafe {
+            EnumWindows(Some(enum_find_main_window), 0);
+        }
+        MAIN_HWND.load(Ordering::SeqCst) as HWND
+    }
+
+    pub fn hide_main_window() {
+        let hwnd = resolve_main_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn restore_main_window() {
+        let hwnd = resolve_main_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(hwnd, SW_SHOW);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
     }
 
     pub fn spawn_tray_thread(
@@ -143,6 +212,7 @@ mod windows_tray {
                 if hwnd.is_null() {
                     return;
                 }
+                TRAY_HWND.store(hwnd as isize, Ordering::SeqCst);
 
                 // Load embedded exe icon (resource ID 1 set by winresource), fallback to default app icon
                 let mut hicon = LoadImageW(
@@ -165,7 +235,7 @@ mod windows_tray {
                 nid.uCallbackMessage = WM_TRAYICON;
                 nid.hIcon = hicon;
 
-                let tip = to_wide("PacketAtlas — Recording Traffic");
+                let tip = to_wide("PacketAtlas — Recording Traffic (Click to open)");
                 let copy_len = tip.len().min(nid.szTip.len());
                 nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
@@ -190,6 +260,7 @@ mod windows_tray {
         if msg == WM_TRAYICON {
             let event = (lparam & 0xFFFF) as u32;
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+                restore_main_window();
                 if let Some(st) = TRAY_STATE.get() {
                     st.show.store(true, Ordering::SeqCst);
                     st.ctx.request_repaint();
@@ -224,6 +295,7 @@ mod windows_tray {
                     if let Some(st) = TRAY_STATE.get() {
                         match cmd {
                             CMD_SHOW => {
+                                restore_main_window();
                                 st.show.store(true, Ordering::SeqCst);
                                 st.ctx.request_repaint();
                             }
@@ -233,6 +305,12 @@ mod windows_tray {
                             }
                             CMD_QUIT => {
                                 st.quit.store(true, Ordering::SeqCst);
+                                // Restore + post WM_CLOSE so eframe wakes up immediately and exits cleanly
+                                restore_main_window();
+                                let main_hwnd = resolve_main_hwnd();
+                                if !main_hwnd.is_null() {
+                                    PostMessageW(main_hwnd, WM_CLOSE, 0, 0);
+                                }
                                 st.ctx.request_repaint();
                                 PostQuitMessage(0);
                             }
