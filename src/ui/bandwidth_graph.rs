@@ -29,8 +29,8 @@ pub fn draw_bandwidth_graph(ui: &mut egui::Ui, history: &[BandwidthPoint]) {
         .max(1024) as f32;
     let y_max = max_val * 1.15;
 
-    // Horizontal grid lines & labels
-    let grid_stroke = Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(51, 65, 85, 85));
+    // Horizontal hairline grid lines & labels (U15)
+    let grid_stroke = Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(100, 116, 139, 45));
     for step in 0..=3 {
         let frac = step as f32 / 3.0;
         let y = plot.bottom() - frac * plot.height();
@@ -110,14 +110,45 @@ pub fn draw_bandwidth_graph(ui: &mut egui::Ui, history: &[BandwidthPoint]) {
         Stroke::new(1.8_f32, Color32::from_rgb(168, 85, 247)),
     ));
 
-    // Title & Legend (top-right)
-    painter.text(
-        Pos2::new(rect.right() - 10.0, rect.top() + 5.0),
-        egui::Align2::RIGHT_TOP,
-        "120s Live Throughput  |  Cyan = Incoming (RX)  |  Violet = Outgoing (TX)",
-        egui::FontId::proportional(10.5),
-        Color32::from_rgb(148, 163, 184),
-    );
+    // Direct series labels with latest values (U16) + 120s window
+    if let Some(last) = history.last() {
+        let mut rx_pos = Pos2::new(rect.right() - 12.0, rect.top() + 6.0);
+        let out_text = format!("Out {}", format_rate(last.tx_bps));
+        let out_galley = painter.layout_no_wrap(
+            out_text,
+            egui::FontId::proportional(10.5),
+            Color32::from_rgb(168, 85, 247),
+        );
+        let out_w = out_galley.size().x;
+        painter.galley(
+            Pos2::new(rx_pos.x - out_w, rx_pos.y),
+            out_galley,
+            Color32::WHITE,
+        );
+        rx_pos.x -= out_w + 12.0;
+
+        let in_text = format!("In {}", format_rate(last.rx_bps));
+        let in_galley = painter.layout_no_wrap(
+            in_text,
+            egui::FontId::proportional(10.5),
+            Color32::from_rgb(34, 211, 238),
+        );
+        let in_w = in_galley.size().x;
+        painter.galley(
+            Pos2::new(rx_pos.x - in_w, rx_pos.y),
+            in_galley,
+            Color32::WHITE,
+        );
+        rx_pos.x -= in_w + 12.0;
+
+        painter.text(
+            rx_pos,
+            egui::Align2::RIGHT_TOP,
+            "120s",
+            egui::FontId::proportional(10.5),
+            Color32::from_rgb(100, 116, 139),
+        );
+    }
 
     // Interactive hover crosshair
     if let Some(pos) = response.hover_pos() {

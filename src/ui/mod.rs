@@ -201,31 +201,22 @@ impl eframe::App for GlassTraceApp {
                 ui.horizontal_wrapped(|ui| {
                     // Brand
                     ui.label(
-                        RichText::new("PACKETATLAS")
+                        RichText::new("PacketAtlas")
                             .strong()
                             .size(16.0)
                             .color(Color32::from_rgb(34, 211, 238)),
-                    );
-                    ui.label(
-                        RichText::new("DESKTOP")
-                            .strong()
-                            .size(10.0)
-                            .color(Color32::from_rgb(168, 85, 247)),
                     );
                     ui.separator();
 
                     // Main view switcher
                     if ui
-                        .selectable_label(self.main_view == MainView::LiveMonitor, "Live Monitor")
+                        .selectable_label(self.main_view == MainView::LiveMonitor, "Live monitor")
                         .clicked()
                     {
                         self.main_view = MainView::LiveMonitor;
                     }
                     if ui
-                        .selectable_label(
-                            self.main_view == MainView::Statistics,
-                            "Statistics & Reports",
-                        )
+                        .selectable_label(self.main_view == MainView::Statistics, "Statistics")
                         .clicked()
                     {
                         self.main_view = MainView::Statistics;
@@ -233,11 +224,11 @@ impl eframe::App for GlassTraceApp {
 
                     ui.separator();
 
-                    // Live status indicator + Pause/Resume
+                    // Live status indicator + Pause/Resume (real state: reflects paused bool)
                     let (status_txt, status_col) = if is_paused {
-                        ("PAUSED", Color32::from_rgb(245, 158, 11))
+                        ("Paused", Color32::from_rgb(245, 158, 11))
                     } else {
-                        ("LIVE", Color32::from_rgb(16, 185, 129))
+                        ("Live", Color32::from_rgb(16, 185, 129))
                     };
                     ui.label(RichText::new(status_txt).strong().size(11.5).color(status_col));
 
@@ -253,14 +244,14 @@ impl eframe::App for GlassTraceApp {
                     // KPI pills with crisp vector arrows
                     kpi_arrow_pill(
                         ui,
-                        "IN",
+                        "In",
                         false,
                         &format_rate(snap.current_rx_bps),
                         Color32::from_rgb(34, 211, 238),
                     );
                     kpi_arrow_pill(
                         ui,
-                        "OUT",
+                        "Out",
                         true,
                         &format_rate(snap.current_tx_bps),
                         Color32::from_rgb(168, 85, 247),
@@ -274,12 +265,12 @@ impl eframe::App for GlassTraceApp {
                             ui.visuals().widgets.noninteractive.bg_stroke.color,
                         ))
                         .rounding(5.0)
-                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 ui.label(
-                                    RichText::new("SESSION")
+                                    RichText::new("Session")
                                         .size(10.0)
                                         .color(Color32::from_rgb(100, 116, 139)),
                                 );
@@ -305,27 +296,26 @@ impl eframe::App for GlassTraceApp {
 
                     kpi_pill(
                         ui,
-                        "FLOWS",
+                        "Flows",
                         &format!(
-                            "{} IN / {} OUT / {} LISTEN",
+                            "{} in / {} out / {} listen",
                             snap.inbound_count, snap.outbound_count, snap.listening_count
                         ),
                         Color32::from_rgb(56, 189, 248),
                     );
                     kpi_pill(
                         ui,
-                        "COUNTRIES",
+                        "Countries",
                         &format!("{}", snap.unique_countries),
                         Color32::from_rgb(16, 185, 129),
                     );
                 });
 
                 // Second row: PC Origin, Export CSV/JSON, Theme, Minimize to Tray + status toast
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .button(format!("PC Origin: {}", snap.home_label))
-                        .on_hover_text("Change your PC's origin location on the world map")
+                        .button(format!("Origin: {}", snap.home_label))
                         .clicked()
                     {
                         self.show_origin_window = !self.show_origin_window;
@@ -339,20 +329,10 @@ impl eframe::App for GlassTraceApp {
                     if ui.button("Export JSON").clicked() {
                         export_json = true;
                     }
-                    if ui
-                        .button(format!("Theme: {}", self.theme.label()))
-                        .on_hover_text("Switch between Charcoal Black and Obsidian Navy themes")
-                        .clicked()
-                    {
+                    if ui.button(format!("Theme: {}", self.theme.label())).clicked() {
                         toggle_theme = true;
                     }
-                    if ui
-                        .button("Minimize to Tray")
-                        .on_hover_text(
-                            "Hide window to Windows System Tray and keep recording in background",
-                        )
-                        .clicked()
-                    {
+                    if ui.button("Minimize to tray").clicked() {
                         hide_to_tray = true;
                     }
 
@@ -377,21 +357,14 @@ impl eframe::App for GlassTraceApp {
         // Floating PC Origin Selector Window
         if self.show_origin_window {
             let mut open = self.show_origin_window;
-            egui::Window::new("Set PC Origin Location")
+            egui::Window::new("Set PC origin")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .default_width(360.0)
                 .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new("Choose where your PC is anchored on the world map:")
-                            .size(11.5)
-                            .color(Color32::from_rgb(203, 213, 225)),
-                    );
-                    ui.add_space(6.0);
-
                     ui.horizontal(|ui| {
-                        if ui.button("Auto-Detect My PC (GeoIP)").clicked() {
+                        if ui.button("Auto-detect").clicked() {
                             let state_clone = Arc::clone(&self.state);
                             thread::spawn(move || {
                                 if let Some((lat, lon, label)) = detect_local_geoip() {
@@ -400,9 +373,9 @@ impl eframe::App for GlassTraceApp {
                                     }
                                 }
                             });
-                            self.show_toast("Detecting PC location via GeoIP...".to_string());
+                            self.show_toast("Detecting PC location...".to_string());
                         }
-                        if ui.button("Pick Directly on Map").clicked() {
+                        if ui.button("Pick on map").clicked() {
                             self.map_view.picking_origin = true;
                             self.show_origin_window = false;
                         }
@@ -410,7 +383,7 @@ impl eframe::App for GlassTraceApp {
 
                     ui.separator();
                     ui.label(
-                        RichText::new("Quick City Presets")
+                        RichText::new("Presets")
                             .strong()
                             .size(11.0)
                             .color(Color32::from_rgb(148, 163, 184)),
@@ -428,7 +401,7 @@ impl eframe::App for GlassTraceApp {
 
                     ui.separator();
                     ui.label(
-                        RichText::new("Custom Coordinates")
+                        RichText::new("Coordinates")
                             .strong()
                             .size(11.0)
                             .color(Color32::from_rgb(148, 163, 184)),
@@ -448,9 +421,9 @@ impl eframe::App for GlassTraceApp {
                             ui.end_row();
                         });
 
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Apply Custom Origin").clicked() {
+                        if ui.button("Apply").clicked() {
                             if let (Ok(lat), Ok(lon)) = (
                                 self.custom_origin_lat.trim().parse::<f32>(),
                                 self.custom_origin_lon.trim().parse::<f32>(),
@@ -465,7 +438,7 @@ impl eframe::App for GlassTraceApp {
                                 self.show_toast("Invalid latitude or longitude number".to_string());
                             }
                         }
-                        if ui.button("Reset Map Zoom").clicked() {
+                        if ui.button("Reset zoom").clicked() {
                             self.map_view.reset();
                         }
                     });
@@ -520,22 +493,15 @@ impl eframe::App for GlassTraceApp {
                     .frame(
                         egui::Frame::none()
                             .fill(central_bg)
-                            .inner_margin(10.0),
+                            .inner_margin(8.0),
                     )
                     .show(ctx, |ui| {
-                        // Compact Map View / Satellite View toolbar
+                        // Map / Satellite toggle (U1: no eyebrow label)
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("GEO TELEMETRY")
-                                    .strong()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(148, 163, 184)),
-                            );
-                            ui.separator();
                             if ui
                                 .selectable_label(
                                     self.map_view.style == MapStyle::VectorMap,
-                                    "Map View",
+                                    "Map",
                                 )
                                 .clicked()
                             {
@@ -544,7 +510,7 @@ impl eframe::App for GlassTraceApp {
                             if ui
                                 .selectable_label(
                                     self.map_view.style == MapStyle::Satellite,
-                                    "Satellite View",
+                                    "Satellite",
                                 )
                                 .clicked()
                             {
@@ -552,7 +518,7 @@ impl eframe::App for GlassTraceApp {
                             }
                             if self.map_view.zoom > 1.05 {
                                 ui.separator();
-                                if ui.small_button("Reset Zoom").clicked() {
+                                if ui.small_button("Reset zoom").clicked() {
                                     self.map_view.reset();
                                 }
                             }

@@ -45,11 +45,11 @@ pub fn draw_stats_view(
         .fill(card_bg)
         .stroke(Stroke::new(1.0_f32, card_border))
         .rounding(6.0_f32)
-        .inner_margin(10.0)
+        .inner_margin(12.0)
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new("STATISTICS & REPORTS")
+                    RichText::new("Statistics")
                         .strong()
                         .size(14.0)
                         .color(Color32::from_rgb(34, 211, 238)),
@@ -59,33 +59,33 @@ pub fn draw_stats_view(
                 // Summary metrics
                 summary_chip(
                     ui,
-                    "ALL-TIME IN",
+                    "Total in",
                     false,
                     &format_bytes(stats.total_rx_bytes),
                     Color32::from_rgb(34, 211, 238),
                 );
                 summary_chip(
                     ui,
-                    "ALL-TIME OUT",
+                    "Total out",
                     true,
                     &format_bytes(stats.total_tx_bytes),
                     Color32::from_rgb(168, 85, 247),
                 );
                 stat_plain_chip(
                     ui,
-                    "COMPANIES",
+                    "Companies",
                     &format!("{}", stats.by_company.len()),
                     Color32::from_rgb(56, 189, 248),
                 );
                 stat_plain_chip(
                     ui,
-                    "COUNTRIES",
+                    "Countries",
                     &format!("{}", stats.by_location.len()),
                     Color32::from_rgb(16, 185, 129),
                 );
                 stat_plain_chip(
                     ui,
-                    "APPS",
+                    "Apps",
                     &format!("{}", stats.by_app.len()),
                     Color32::from_rgb(203, 213, 225),
                 );
@@ -110,7 +110,7 @@ pub fn draw_stats_view(
                             }
                         });
                     ui.label(
-                        RichText::new("Export Category:")
+                        RichText::new("Export:")
                             .size(11.0)
                             .color(Color32::from_rgb(148, 163, 184)),
                     );
@@ -118,18 +118,18 @@ pub fn draw_stats_view(
             });
         });
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
-    // Timeframe Selector + Grouped Bar Chart (Daily / Weekly / Monthly)
+    // Timeframe Selector + Grouped Bar Chart (U12: no chart type in title; U16: direct series labels)
     egui::Frame::none()
         .fill(card_bg)
         .stroke(Stroke::new(1.0_f32, card_border))
         .rounding(6.0_f32)
-        .inner_margin(10.0)
+        .inner_margin(12.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("BANDWIDTH HISTORY CHART")
+                    RichText::new("Bandwidth history")
                         .strong()
                         .size(12.0)
                         .color(Color32::from_rgb(148, 163, 184)),
@@ -145,28 +145,34 @@ pub fn draw_stats_view(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        RichText::new("Cyan = Incoming (RX)  |  Violet = Outgoing (TX)")
+                        RichText::new("Outbound")
                             .size(10.5)
-                            .color(Color32::from_rgb(148, 163, 184)),
+                            .color(Color32::from_rgb(168, 85, 247)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Inbound")
+                            .size(10.5)
+                            .color(Color32::from_rgb(34, 211, 238)),
                     );
                 });
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             let bars = stats.chart_bars(ui_state.timeframe);
             draw_bar_chart(ui, &bars);
         });
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
     // Category Breakdown Tabs
     ui.horizontal_wrapped(|ui| {
         for (label, tab) in [
-            ("Inbound vs Outbound", StatsTab::DirectionSplit),
-            ("By Company / Org", StatsTab::ByCompany),
-            ("By Location / Country", StatsTab::ByLocation),
-            ("By Application", StatsTab::ByApplication),
-            ("By Bandwidth Size", StatsTab::ByBandwidthSize),
+            ("Inbound vs outbound", StatsTab::DirectionSplit),
+            ("By company", StatsTab::ByCompany),
+            ("By country", StatsTab::ByLocation),
+            ("By application", StatsTab::ByApplication),
+            ("By bandwidth size", StatsTab::ByBandwidthSize),
         ] {
             if ui
                 .selectable_label(ui_state.active_tab == tab, label)
@@ -176,13 +182,13 @@ pub fn draw_stats_view(
             }
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
     egui::Frame::none()
         .fill(card_bg)
         .stroke(Stroke::new(1.0_f32, card_border))
         .rounding(6.0_f32)
-        .inner_margin(10.0)
+        .inner_margin(12.0)
         .show(ui, |ui| {
             ui.set_min_height(ui.available_height().max(180.0));
             egui::ScrollArea::vertical()
@@ -192,12 +198,12 @@ pub fn draw_stats_view(
                     StatsTab::DirectionSplit => draw_direction_split(ui, stats, flows),
                     StatsTab::ByCompany => {
                         let rows = stats.sorted_companies();
-                        draw_category_table(ui, "COMPANY / ORGANIZATION", &rows);
+                        draw_category_table(ui, "Company", &rows);
                     }
                     StatsTab::ByLocation => draw_location_table(ui, stats),
                     StatsTab::ByApplication => {
                         let rows = stats.sorted_apps();
-                        draw_category_table(ui, "APPLICATION / PROCESS", &rows);
+                        draw_category_table(ui, "Application", &rows);
                     }
                     StatsTab::ByBandwidthSize => draw_bandwidth_tiers(ui, flows),
                 });
@@ -212,8 +218,6 @@ fn draw_bar_chart(ui: &mut egui::Ui, bars: &[ChartBar]) {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(available.x, height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-
-    painter.rect_filled(rect, 4.0_f32, ui.visuals().extreme_bg_color);
 
     if bars.is_empty() {
         return;
@@ -232,8 +236,8 @@ fn draw_bar_chart(ui: &mut egui::Ui, bars: &[ChartBar]) {
         .max(1024) as f32
         * 1.15;
 
-    // Gridlines
-    let grid_stroke = Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(51, 65, 85, 85));
+    // Hairline gridlines (U15)
+    let grid_stroke = Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(100, 116, 139, 45));
     for step in 0..=3 {
         let frac = step as f32 / 3.0;
         let y = plot.bottom() - frac * plot.height();

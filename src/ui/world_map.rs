@@ -577,11 +577,9 @@ pub fn draw_world_map(
             violet
         };
 
-        let alpha = if is_selected { 245 } else { 175 };
+        let alpha = if is_selected { 245 } else { 185 };
         let arc_color =
             Color32::from_rgba_unmultiplied(base_color.r(), base_color.g(), base_color.b(), alpha);
-        let glow_color =
-            Color32::from_rgba_unmultiplied(base_color.r(), base_color.g(), base_color.b(), 42);
 
         let mid = Pos2::new(
             (home_pos.x + dst.x) * 0.5,
@@ -598,9 +596,8 @@ pub fn draw_world_map(
             pts.push(Pos2::new(x, y));
         }
 
-        // Soft outer glow + crisp core arc
-        painter.add(egui::Shape::line(pts.clone(), Stroke::new(4.2_f32, glow_color)));
-        let width = if is_selected { 2.4_f32 } else { 1.5_f32 };
+        // Crisp core arc (U17: no heavy glow halo)
+        let width = if is_selected { 2.2_f32 } else { 1.4_f32 };
         painter.add(egui::Shape::line(pts, Stroke::new(width, arc_color)));
 
         // Helper to evaluate point at parameter t (0.0 = PC Origin, 1.0 = Remote Endpoint)
@@ -682,13 +679,13 @@ pub fn draw_world_map(
     painter.circle_stroke(home_pos, 5.0, Stroke::new(1.3_f32, Color32::WHITE));
 
     let tag_galley = painter.layout_no_wrap(
-        format!("PC: {}", home_label),
+        home_label.to_string(),
         egui::FontId::proportional(10.5),
         Color32::from_rgb(167, 243, 208),
     );
     let tag_pos = Pos2::new(home_pos.x + 9.0, home_pos.y - tag_galley.size().y * 0.5);
     let tag_rect = Rect::from_min_size(tag_pos - Vec2::new(4.0, 2.0), tag_galley.size() + Vec2::new(8.0, 4.0));
-    painter.rect_filled(tag_rect, 3.0_f32, Color32::from_rgba_unmultiplied(7, 13, 24, 210));
+    painter.rect_filled(tag_rect, 3.0_f32, Color32::from_rgba_unmultiplied(14, 14, 16, 215));
     painter.rect_stroke(
         tag_rect,
         3.0_f32,
@@ -696,32 +693,24 @@ pub fn draw_world_map(
     );
     painter.galley(tag_pos, tag_galley, Color32::WHITE);
 
-    // Top-left map hint / origin-picking banner
-    let hint_text = if view.picking_origin {
-        "CLICK ANYWHERE ON MAP TO SET PC ORIGIN (ESC to cancel)"
-    } else {
-        "Scroll: Zoom  |  Drag: Pan  |  Right-Click: Set PC Origin  |  Double-Click: Reset"
-    };
-    let hint_col = if view.picking_origin {
-        Color32::from_rgb(16, 185, 129)
-    } else {
-        Color32::from_rgb(100, 116, 139)
-    };
-    painter.text(
-        Pos2::new(rect.left() + 10.0, rect.top() + 8.0),
-        egui::Align2::LEFT_TOP,
-        hint_text,
-        egui::FontId::proportional(10.5),
-        hint_col,
-    );
+    // Show prompt only during active origin-picking mode (U13: no static reading instructions)
+    if view.picking_origin {
+        painter.text(
+            Pos2::new(rect.left() + 12.0, rect.top() + 8.0),
+            egui::Align2::LEFT_TOP,
+            "Click on the map to set origin (Esc to cancel)",
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(16, 185, 129),
+        );
+    }
 
     // Legend overlay (bottom-left)
-    let legend_pos = Pos2::new(rect.left() + 10.0, rect.bottom() - 22.0);
+    let legend_pos = Pos2::new(rect.left() + 12.0, rect.bottom() - 22.0);
     let legend_items = [
-        (Color32::from_rgb(34, 211, 238), "Inbound (RX)"),
-        (Color32::from_rgb(168, 85, 247), "Outbound (TX)"),
-        (Color32::from_rgb(239, 68, 68), "High Risk"),
-        (Color32::from_rgb(16, 185, 129), "PC Origin"),
+        (Color32::from_rgb(34, 211, 238), "Inbound"),
+        (Color32::from_rgb(168, 85, 247), "Outbound"),
+        (Color32::from_rgb(239, 68, 68), "High risk"),
+        (Color32::from_rgb(16, 185, 129), "Origin"),
     ];
     let mut lx = legend_pos.x;
     for (col, label) in legend_items {
@@ -763,25 +752,21 @@ pub fn draw_world_map(
             |ui| {
                 ui.strong(format!("{} ({})", flow.remote_ip, flow.osint.country_code));
                 ui.label(format!(
-                    "{}, {} - {}",
+                    "{}, {}, {}",
                     flow.osint.city, flow.osint.country, flow.osint.org
                 ));
                 ui.label(format!(
-                    "Process: {} ({}:{})",
+                    "{} ({}:{})",
                     flow.process_name,
                     flow.protocol.as_str(),
                     flow.remote_port
                 ));
                 ui.label(format!(
-                    "Direction: {}  |  IN: {}  |  OUT: {}",
-                    flow.direction.as_str(),
+                    "In {} / Out {}",
                     format_rate(flow.rx_bps),
                     format_rate(flow.tx_bps)
                 ));
-                ui.label(format!(
-                    "Risk Score: {}/100  (Click to inspect)",
-                    flow.osint.risk_score
-                ));
+                ui.label(format!("Risk {}/100", flow.osint.risk_score));
             },
         );
     }

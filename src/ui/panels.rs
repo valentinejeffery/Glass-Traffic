@@ -88,7 +88,7 @@ pub fn draw_apps_panel(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("APPLICATIONS")
+            RichText::new("Applications")
                 .strong()
                 .size(12.0)
                 .color(Color32::from_rgb(148, 163, 184)),
@@ -243,7 +243,7 @@ pub fn draw_flows_table(
     // Filter toolbar
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new("TRAFFIC FLOWS")
+            RichText::new("Traffic flows")
                 .strong()
                 .size(12.0)
                 .color(Color32::from_rgb(148, 163, 184)),
@@ -252,10 +252,10 @@ pub fn draw_flows_table(
 
         for (label, val) in [
             ("All", DirectionFilter::All),
-            ("Inbound (IN)", DirectionFilter::Inbound),
-            ("Outbound (OUT)", DirectionFilter::Outbound),
+            ("Inbound", DirectionFilter::Inbound),
+            ("Outbound", DirectionFilter::Outbound),
             ("Listening", DirectionFilter::Listening),
-            ("High Risk", DirectionFilter::HighRisk),
+            ("High risk", DirectionFilter::HighRisk),
         ] {
             if ui.selectable_label(*dir_filter == val, label).clicked() {
                 *dir_filter = val;
@@ -430,7 +430,7 @@ pub fn draw_flows_table(
                             format!("{} {}", flow.osint.country_code, flow.osint.country)
                         } else {
                             format!(
-                                "[{}] {} — {}",
+                                "[{}] {}, {}",
                                 flow.osint.country_code, flow.osint.city, flow.osint.org
                             )
                         };
@@ -469,7 +469,7 @@ pub fn draw_flows_table(
                 ui.add_space(16.0);
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        RichText::new("No matching traffic flows right now.")
+                        RichText::new("No matching flows.")
                             .color(Color32::from_rgb(100, 116, 139)),
                     );
                 });
@@ -488,39 +488,29 @@ pub fn draw_right_panel(
 ) {
     ui.horizontal(|ui| {
         if ui
-            .selectable_label(
-                *tab == RightTab::Alerts,
-                format!("OSINT Feed ({})", alerts.len()),
-            )
+            .selectable_label(*tab == RightTab::Alerts, format!("Alerts ({})", alerts.len()))
             .clicked()
         {
             *tab = RightTab::Alerts;
         }
         if ui
-            .selectable_label(*tab == RightTab::Inspector, "Deep Inspector")
+            .selectable_label(*tab == RightTab::Inspector, "Inspector")
             .clicked()
         {
             *tab = RightTab::Inspector;
+        }
+        if *tab == RightTab::Alerts && !alerts.is_empty() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Clear").clicked() {
+                    *clear_alerts_clicked = true;
+                }
+            });
         }
     });
     ui.separator();
 
     match tab {
         RightTab::Alerts => {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Live Intelligence Events")
-                        .size(11.0)
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !alerts.is_empty() && ui.small_button("Clear").clicked() {
-                        *clear_alerts_clicked = true;
-                    }
-                });
-            });
-            ui.add_space(4.0);
-
             egui::ScrollArea::vertical()
                 .id_salt("alerts_scroll")
                 .auto_shrink([false, false])
@@ -582,10 +572,8 @@ pub fn draw_right_panel(
             let Some(ip) = selected_ip.clone() else {
                 ui.add_space(20.0);
                 ui.label(
-                    RichText::new(
-                        "Click any endpoint on the World Map, Traffic Flows table, or OSINT Feed to inspect its full GeoIP, ASN, rDNS, and threat telemetry.",
-                    )
-                    .color(Color32::from_rgb(148, 163, 184)),
+                    RichText::new("Select an endpoint to inspect its GeoIP, ASN, and risk details.")
+                        .color(Color32::from_rgb(148, 163, 184)),
                 );
                 return;
             };
@@ -607,13 +595,13 @@ pub fn draw_right_panel(
                                 .color(Color32::from_rgb(34, 211, 238)),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Live Refresh").clicked() {
+                            if ui.small_button("Refresh").clicked() {
                                 osint.refresh(&ip);
                             }
                         });
                     });
 
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     // Risk Score Banner
                     let rc = risk_color(info.risk_score);
                     egui::Frame::none()
@@ -624,7 +612,7 @@ pub fn draw_right_panel(
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("RISK SCORE").strong().size(11.0));
+                                ui.label(RichText::new("Risk score").strong().size(11.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -639,7 +627,7 @@ pub fn draw_right_panel(
                             });
                             if info.risk_reasons.is_empty() {
                                 ui.label(
-                                    RichText::new("No threat indicators flagged.")
+                                    RichText::new("No risk indicators.")
                                         .size(11.0)
                                         .color(Color32::from_rgb(148, 163, 184)),
                                 );
@@ -658,7 +646,7 @@ pub fn draw_right_panel(
                             kv_row(
                                 ui,
                                 "Location",
-                                &format!("{} ({}) — {}", info.country, info.country_code, info.city),
+                                &format!("{}, {} ({})", info.city, info.country, info.country_code),
                             );
                             kv_row(
                                 ui,
