@@ -2,6 +2,31 @@ use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// If an existing PacketAtlas instance is already running (including minimized in the System Tray),
+/// bring its window to the foreground with its live session intact and return `true`.
+pub fn focus_existing_instance() -> bool {
+    #[cfg(windows)]
+    {
+        windows_tray::focus_existing_instance()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Show a native Windows System Tray notification balloon (no-op on non-Windows).
+pub fn show_tray_notification(title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        windows_tray::show_balloon(title, body);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+    }
+}
+
 /// Shared signals between the native system tray thread and the egui UI thread.
 pub struct TrayHandle {
     pub show_requested: Arc<AtomicBool>,
@@ -72,11 +97,12 @@ mod windows_tray {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+        Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD,
+        NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-        DispatchMessageW, EnumWindows, GetCursorPos, GetMessageW, GetWindowTextW,
+        DispatchMessageW, EnumWindows, FindWindowW, GetCursorPos, GetMessageW, GetWindowTextW,
         GetWindowThreadProcessId, IsIconic, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage,
         RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu, TranslateMessage,
         CW_USEDEFAULT, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, MSG,
@@ -86,6 +112,7 @@ mod windows_tray {
     };
 
     const WM_TRAYICON: u32 = WM_APP + 1;
+    const WM_RESTORE_EXISTING: u32 = WM_APP + 2;
     const CMD_SHOW: u32 = 1001;
     const CMD_PAUSE: u32 = 1002;
     const CMD_QUIT: u32 = 1003;
@@ -98,13 +125,48 @@ mod windows_tray {
     }
 
     static TRAY_STATE: OnceLock<TrayState> = OnceLock::new();
-    /// Cached HWND of the main PacketAtlas desktop window (stored as isize for Atomic safety).
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-    /// Cached HWND of our hidden tray message window so we don't confuse it with the main window.
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn focus_existing_instance() -> bool {
+        unsafe {
+            let class_name = to_wide("PacketAtlasTrayHiddenWindow");
+            let existing = FindWindowW(class_name.as_ptr(), null());
+            if !existing.is_null() {
+                PostMessageW(existing, WM_RESTORE_EXISTING, 0, 0);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn show_balloon(title: &str, body: &str) {
+        let hwnd = TRAY_HWND.load(Ordering::SeqCst) as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = hwnd;
+            nid.uID = 1;
+            nid.uFlags = NIF_INFO;
+            nid.dwInfoFlags = NIIF_WARNING;
+
+            let title_w = to_wide(title);
+            let tlen = title_w.len().min(nid.szInfoTitle.len());
+            nid.szInfoTitle[..tlen].copy_from_slice(&title_w[..tlen]);
+
+            let body_w = to_wide(body);
+            let blen = body_w.len().min(nid.szInfo.len());
+            nid.szInfo[..blen].copy_from_slice(&body_w[..blen]);
+
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
     }
 
     unsafe extern "system" fn enum_find_main_window(hwnd: HWND, _lparam: LPARAM) -> BOOL {
@@ -122,7 +184,7 @@ mod windows_tray {
             let title = String::from_utf16_lossy(&title_buf[..len as usize]);
             if title.contains("PacketAtlas") {
                 MAIN_HWND.store(hwnd as isize, Ordering::SeqCst);
-                return 0; // Stop enumerating
+                return 0;
             }
         }
         1
@@ -214,7 +276,6 @@ mod windows_tray {
                 }
                 TRAY_HWND.store(hwnd as isize, Ordering::SeqCst);
 
-                // Load embedded exe icon (resource ID 1 set by winresource), fallback to default app icon
                 let mut hicon = LoadImageW(
                     hinstance,
                     1usize as *const u16,
@@ -257,7 +318,14 @@ mod windows_tray {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_TRAYICON {
+        if msg == WM_RESTORE_EXISTING {
+            restore_main_window();
+            if let Some(st) = TRAY_STATE.get() {
+                st.show.store(true, Ordering::SeqCst);
+                st.ctx.request_repaint();
+            }
+            return 0;
+        } else if msg == WM_TRAYICON {
             let event = (lparam & 0xFFFF) as u32;
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
                 restore_main_window();
@@ -305,7 +373,6 @@ mod windows_tray {
                             }
                             CMD_QUIT => {
                                 st.quit.store(true, Ordering::SeqCst);
-                                // Restore + post WM_CLOSE so eframe wakes up immediately and exits cleanly
                                 restore_main_window();
                                 let main_hwnd = resolve_main_hwnd();
                                 if !main_hwnd.is_null() {

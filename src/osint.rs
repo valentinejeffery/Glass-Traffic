@@ -20,6 +20,7 @@ struct LookupRequest {
 pub struct OsintEngine {
     cache: Arc<RwLock<HashMap<String, OsintInfo>>>,
     inflight: Arc<RwLock<HashSet<String>>>,
+    config: Arc<RwLock<OsintConfig>>,
     tx: mpsc::Sender<LookupRequest>,
     offline: bool,
 }
@@ -29,23 +30,33 @@ impl OsintEngine {
         let cache = Arc::new(RwLock::new(HashMap::new()));
         let inflight = Arc::new(RwLock::new(HashSet::new()));
         let (tx, rx) = mpsc::channel::<LookupRequest>();
+        let offline = config.offline;
+        let cfg = Arc::new(RwLock::new(config));
 
         let cache_bg = Arc::clone(&cache);
         let inflight_bg = Arc::clone(&inflight);
-        let offline = config.offline;
+        let cfg_bg = Arc::clone(&cfg);
 
         thread::Builder::new()
-            .name("glasstrace-osint".into())
+            .name("packetatlas-osint".into())
             .spawn(move || {
-                Self::worker_loop(rx, cache_bg, inflight_bg, config);
+                Self::worker_loop(rx, cache_bg, inflight_bg, cfg_bg);
             })
             .expect("failed to spawn OSINT worker thread");
 
         Self {
             cache,
             inflight,
+            config: cfg,
             tx,
             offline,
+        }
+    }
+
+    pub fn update_keys(&self, abuseipdb_key: Option<String>, vt_key: Option<String>) {
+        if let Ok(mut g) = self.config.write() {
+            g.abuseipdb_key = abuseipdb_key.filter(|s| !s.trim().is_empty());
+            g.vt_key = vt_key.filter(|s| !s.trim().is_empty());
         }
     }
 
@@ -117,7 +128,7 @@ impl OsintEngine {
         rx: mpsc::Receiver<LookupRequest>,
         cache: Arc<RwLock<HashMap<String, OsintInfo>>>,
         inflight: Arc<RwLock<HashSet<String>>>,
-        config: OsintConfig,
+        config_lock: Arc<RwLock<OsintConfig>>,
     ) {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(4))
@@ -125,6 +136,15 @@ impl OsintEngine {
             .build();
 
         while let Ok(req) = rx.recv() {
+            let config = config_lock
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or(OsintConfig {
+                    offline: false,
+                    abuseipdb_key: None,
+                    vt_key: None,
+                });
+
             if !req.force_refresh {
                 if let Ok(guard) = cache.read() {
                     if let Some(existing) = guard.get(&req.ip) {

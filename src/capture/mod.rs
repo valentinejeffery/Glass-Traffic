@@ -1,3 +1,4 @@
+pub mod dns;
 pub mod packet;
 
 #[cfg(windows)]
@@ -178,6 +179,12 @@ impl HybridCapture {
                 osint.lookup(&remote_ip_str)
             };
 
+            let domain = self
+                .tracker
+                .lookup_domain(s.remote_ip)
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| osint_info.rdns.clone());
+
             flows.push(Flow {
                 key,
                 protocol: s.protocol,
@@ -198,6 +205,7 @@ impl HybridCapture {
                 packets_tx: tot_ptx,
                 exact_accounting: exact,
                 last_seen_unix: now,
+                domain,
                 osint: osint_info,
             });
         }
@@ -233,6 +241,11 @@ impl HybridCapture {
 
             let remote_ip_str = tuple.remote_ip.to_string();
             let osint_info = osint.lookup(&remote_ip_str);
+            let domain = self
+                .tracker
+                .lookup_domain(tuple.remote_ip)
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| osint_info.rdns.clone());
 
             flows.push(Flow {
                 key,
@@ -254,6 +267,7 @@ impl HybridCapture {
                 packets_tx: tot_ptx,
                 exact_accounting: true,
                 last_seen_unix: now,
+                domain,
                 osint: osint_info,
             });
         }

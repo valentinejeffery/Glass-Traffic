@@ -151,6 +151,7 @@ pub struct Flow {
     pub packets_tx: u64,
     pub exact_accounting: bool,
     pub last_seen_unix: i64,
+    pub domain: String,
     pub osint: OsintInfo,
 }
 
@@ -161,6 +162,7 @@ pub enum AlertKind {
     NewCountry,
     NewHost,
     InboundConnection,
+    CustomRule,
 }
 
 impl AlertKind {
@@ -171,6 +173,7 @@ impl AlertKind {
             AlertKind::NewCountry => "NEW_COUNTRY",
             AlertKind::NewHost => "NEW_HOST",
             AlertKind::InboundConnection => "INBOUND_CONN",
+            AlertKind::CustomRule => "RULE_MATCH",
         }
     }
 }

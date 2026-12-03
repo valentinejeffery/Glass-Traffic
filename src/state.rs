@@ -1,3 +1,4 @@
+use crate::config::AlertRulesConfig;
 use crate::stats::StatsStore;
 use crate::types::{
     AlertEvent, AlertKind, AppSummary, BandwidthPoint, CaptureBackendStatus, Direction, Flow,
@@ -50,11 +51,15 @@ pub struct TelemetryState {
     pub apps: Vec<AppSummary>,
     pub alerts: VecDeque<AlertEvent>,
     pub stats: StatsStore,
+    pub alert_rules: AlertRulesConfig,
+    pub tray_notifications: bool,
+    last_notify_unix: i64,
     seen_hosts: HashSet<String>,
     seen_countries: HashSet<String>,
     seen_inbound_ips: HashSet<String>,
     alerted_high_risk: HashSet<String>,
     alerted_proxy: HashSet<String>,
+    alerted_custom: HashSet<String>,
 }
 
 impl TelemetryState {
@@ -76,7 +81,6 @@ impl TelemetryState {
         Self {
             paused: false,
             backend: CaptureBackendStatus::default(),
-            // Default home anchor (auto-detected on startup if online, or customizable by user)
             home_lat: 39.8,
             home_lon: -98.5,
             home_label: "Default Origin (US)".to_string(),
@@ -91,11 +95,15 @@ impl TelemetryState {
             apps: Vec::new(),
             alerts: VecDeque::with_capacity(MAX_ALERTS),
             stats: StatsStore::load_or_default(),
+            alert_rules: AlertRulesConfig::default(),
+            tray_notifications: true,
+            last_notify_unix: 0,
             seen_hosts: HashSet::new(),
             seen_countries: HashSet::new(),
             seen_inbound_ips: HashSet::new(),
             alerted_high_risk: HashSet::new(),
             alerted_proxy: HashSet::new(),
+            alerted_custom: HashSet::new(),
         }
     }
 
@@ -202,34 +210,100 @@ impl TelemetryState {
                     alerts_in_tick += 1;
                 }
 
-                if f.osint.risk_score >= 60 && self.alerted_high_risk.insert(f.remote_ip.clone()) {
+                if self.alert_rules.alert_on_high_risk
+                    && f.osint.risk_score >= 60
+                    && self.alerted_high_risk.insert(f.remote_ip.clone())
+                {
+                    let msg = format!(
+                        "High-risk endpoint {} (score {}), {} [{}]",
+                        f.remote_ip, f.osint.risk_score, f.osint.org, f.osint.country_code
+                    );
                     self.push_alert(AlertEvent {
                         timestamp: ts_label.clone(),
                         kind: AlertKind::HighRisk,
                         severity: f.osint.risk_score,
                         ip: f.remote_ip.clone(),
                         process_name: f.process_name.clone(),
-                        message: format!(
-                            "High-risk endpoint {} (score {}) — {} [{}]",
-                            f.remote_ip, f.osint.risk_score, f.osint.org, f.osint.country_code
-                        ),
+                        message: msg.clone(),
                     });
+                    self.maybe_notify("PacketAtlas: High-risk endpoint", &msg);
                     alerts_in_tick += 1;
                 }
 
-                if f.osint.is_proxy && self.alerted_proxy.insert(f.remote_ip.clone()) {
+                if self.alert_rules.alert_on_proxy
+                    && f.osint.is_proxy
+                    && self.alerted_proxy.insert(f.remote_ip.clone())
+                {
+                    let msg = format!(
+                        "Proxy/Tor relay {} ({}) via {}",
+                        f.remote_ip, f.osint.org, f.process_name
+                    );
                     self.push_alert(AlertEvent {
                         timestamp: ts_label.clone(),
                         kind: AlertKind::ProxyRelay,
                         severity: 70,
                         ip: f.remote_ip.clone(),
                         process_name: f.process_name.clone(),
-                        message: format!(
-                            "Proxy / Tor / VPN relay {} ({}) via {}",
-                            f.remote_ip, f.osint.org, f.process_name
-                        ),
+                        message: msg.clone(),
                     });
+                    self.maybe_notify("PacketAtlas: Proxy relay detected", &msg);
                     alerts_in_tick += 1;
+                }
+
+                // Custom rule: watched country
+                if !self.alert_rules.watched_countries.is_empty()
+                    && self
+                        .alert_rules
+                        .watched_countries
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(&f.osint.country_code))
+                {
+                    let rule_key = format!("cc:{}:{}", f.osint.country_code, f.remote_ip);
+                    if self.alerted_custom.insert(rule_key) {
+                        let msg = format!(
+                            "Watched country {} ({}) via {}",
+                            f.osint.country_code, f.remote_ip, f.process_name
+                        );
+                        self.push_alert(AlertEvent {
+                            timestamp: ts_label.clone(),
+                            kind: AlertKind::CustomRule,
+                            severity: 65,
+                            ip: f.remote_ip.clone(),
+                            process_name: f.process_name.clone(),
+                            message: msg.clone(),
+                        });
+                        self.maybe_notify("PacketAtlas: Watched country", &msg);
+                        alerts_in_tick += 1;
+                    }
+                }
+
+                // Custom rule: watched sensitive port
+                if !self.alert_rules.watched_ports.is_empty()
+                    && (self.alert_rules.watched_ports.contains(&f.remote_port)
+                        || self.alert_rules.watched_ports.contains(&f.local_port))
+                {
+                    let port = if self.alert_rules.watched_ports.contains(&f.remote_port) {
+                        f.remote_port
+                    } else {
+                        f.local_port
+                    };
+                    let rule_key = format!("port:{}:{}", port, f.remote_ip);
+                    if self.alerted_custom.insert(rule_key) {
+                        let msg = format!(
+                            "Watched port {} on {} via {}",
+                            port, f.remote_ip, f.process_name
+                        );
+                        self.push_alert(AlertEvent {
+                            timestamp: ts_label.clone(),
+                            kind: AlertKind::CustomRule,
+                            severity: 60,
+                            ip: f.remote_ip.clone(),
+                            process_name: f.process_name.clone(),
+                            message: msg.clone(),
+                        });
+                        self.maybe_notify("PacketAtlas: Watched port", &msg);
+                        alerts_in_tick += 1;
+                    }
                 }
 
                 if !f.osint.country_code.is_empty()
@@ -244,7 +318,7 @@ impl TelemetryState {
                         ip: f.remote_ip.clone(),
                         process_name: f.process_name.clone(),
                         message: format!(
-                            "New country observed: {} ({}) via {}",
+                            "New country: {} ({}) via {}",
                             f.osint.country, f.osint.country_code, f.process_name
                         ),
                     });
@@ -259,12 +333,36 @@ impl TelemetryState {
                         ip: f.remote_ip.clone(),
                         process_name: f.process_name.clone(),
                         message: format!(
-                            "New remote host {} ({}) — {}",
+                            "New host {} ({}), {}",
                             f.remote_ip, f.osint.org, f.process_name
                         ),
                     });
                     alerts_in_tick += 1;
                 }
+            }
+        }
+
+        // Custom rule: upload spike threshold (MB/s)
+        let spike_bytes = (self.alert_rules.upload_spike_mb_per_sec.max(0.0) * 1024.0 * 1024.0) as u64;
+        if spike_bytes > 0 && total_tx_bps >= spike_bytes {
+            let now_min = chrono::Utc::now().timestamp() / 60;
+            let rule_key = format!("tx_spike:{}", now_min);
+            if self.alerted_custom.insert(rule_key) {
+                let msg = format!(
+                    "Upload spike: {:.1} MB/s (threshold {:.1} MB/s)",
+                    total_tx_bps as f64 / (1024.0 * 1024.0),
+                    self.alert_rules.upload_spike_mb_per_sec
+                );
+                self.push_alert(AlertEvent {
+                    timestamp: ts_label,
+                    kind: AlertKind::CustomRule,
+                    severity: 75,
+                    ip: String::new(),
+                    process_name: "System".to_string(),
+                    message: msg.clone(),
+                });
+                self.maybe_notify("PacketAtlas: Upload spike", &msg);
+                alerts_in_tick += 1;
             }
         }
 
@@ -301,6 +399,17 @@ impl TelemetryState {
             self.alerts.pop_back();
         }
         self.alerts.push_front(event);
+    }
+
+    fn maybe_notify(&mut self, title: &str, body: &str) {
+        if !self.tray_notifications {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if now.saturating_sub(self.last_notify_unix) >= 15 {
+            self.last_notify_unix = now;
+            crate::tray::show_tray_notification(title, body);
+        }
     }
 
     pub fn snapshot(&self) -> TelemetrySnapshot {

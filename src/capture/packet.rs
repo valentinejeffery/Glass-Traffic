@@ -26,6 +26,7 @@ pub struct FlowByteDelta {
 pub struct PacketTracker {
     local_ips: Mutex<HashSet<IpAddr>>,
     deltas: Mutex<HashMap<FlowTuple, FlowByteDelta>>,
+    dns_cache: Mutex<HashMap<IpAddr, String>>,
     total_packets: AtomicU64,
 }
 
@@ -34,8 +35,13 @@ impl PacketTracker {
         Arc::new(Self {
             local_ips: Mutex::new(initial_local_ips),
             deltas: Mutex::new(HashMap::new()),
+            dns_cache: Mutex::new(HashMap::new()),
             total_packets: AtomicU64::new(0),
         })
+    }
+
+    pub fn lookup_domain(&self, ip: IpAddr) -> Option<String> {
+        self.dns_cache.lock().ok()?.get(&ip).cloned()
     }
 
     pub fn update_local_ips(&self, ips: HashSet<IpAddr>) {
@@ -58,11 +64,26 @@ impl PacketTracker {
     }
 
     /// Parse a raw IP packet (starting at IPv4 or IPv6 header, no Ethernet header)
-    /// and record its incoming or outgoing byte count.
+    /// and record its incoming or outgoing byte count + sniff DNS responses (UDP 53).
     pub fn ingest_ip_packet(&self, buf: &[u8]) {
         let Some(parsed) = parse_ip_packet(buf) else {
             return;
         };
+        if parsed.protocol == Protocol::Udp && parsed.src_port == 53 {
+            if let Some(udp_payload) = extract_udp_payload(buf) {
+                let mappings = crate::capture::dns::parse_dns_response(udp_payload);
+                if !mappings.is_empty() {
+                    if let Ok(mut cache) = self.dns_cache.lock() {
+                        if cache.len() > 4096 {
+                            cache.clear();
+                        }
+                        for (ip, domain) in mappings {
+                            cache.insert(ip, domain);
+                        }
+                    }
+                }
+            }
+        }
         self.record_parsed(parsed);
     }
 
@@ -264,6 +285,27 @@ fn parse_transport(proto_num: u8, payload: &[u8]) -> (Protocol, u16, u16) {
         1 | 58 => (Protocol::Icmp, 0, 0),
         other => (Protocol::Other(other), 0, 0),
     }
+}
+
+fn extract_udp_payload(ip_pkt: &[u8]) -> Option<&[u8]> {
+    if ip_pkt.is_empty() {
+        return None;
+    }
+    let version = ip_pkt[0] >> 4;
+    let l4_offset = match version {
+        4 => {
+            if ip_pkt.len() < 20 {
+                return None;
+            }
+            ((ip_pkt[0] & 0x0F) as usize) * 4
+        }
+        6 => 40,
+        _ => return None,
+    };
+    if ip_pkt.len() < l4_offset + 8 {
+        return None;
+    }
+    Some(&ip_pkt[l4_offset + 8..])
 }
 
 #[cfg(test)]

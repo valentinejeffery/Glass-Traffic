@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod config;
+mod firewall;
 mod osint;
 mod state;
 mod stats;
@@ -9,6 +11,7 @@ mod types;
 mod ui;
 
 use crate::capture::HybridCapture;
+use crate::config::AppConfig;
 use crate::osint::{OsintConfig, OsintEngine};
 use crate::state::TelemetryState;
 use crate::ui::GlassTraceApp;
@@ -36,6 +39,10 @@ struct Args {
     #[arg(long, env = "VT_API_KEY")]
     vt_key: Option<String>,
 
+    /// Start hidden in the Windows System Tray (used by Start with Windows)
+    #[arg(long, default_value_t = false)]
+    minimized: bool,
+
     /// Run a brief headless telemetry verification tick and exit (for CLI/CI checks)
     #[arg(long, default_value_t = false)]
     smoke_test: bool,
@@ -44,13 +51,42 @@ struct Args {
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
 
+    // If PacketAtlas is already running (e.g. minimized to tray), restore that live session
+    // instead of spawning a second instance.
+    if !args.smoke_test && crate::tray::focus_existing_instance() {
+        return Ok(());
+    }
+
+    let cfg = AppConfig::load_or_default();
+
+    let abuseipdb_key = args
+        .abuseipdb_key
+        .or_else(|| (!cfg.abuseipdb_key.trim().is_empty()).then(|| cfg.abuseipdb_key.clone()));
+    let vt_key = args
+        .vt_key
+        .or_else(|| (!cfg.vt_key.trim().is_empty()).then(|| cfg.vt_key.clone()));
+
     let osint = Arc::new(OsintEngine::new(OsintConfig {
         offline: args.offline,
-        abuseipdb_key: args.abuseipdb_key,
-        vt_key: args.vt_key,
+        abuseipdb_key,
+        vt_key,
     }));
 
-    let state = Arc::new(RwLock::new(TelemetryState::new()));
+    let mut initial_state = TelemetryState::new();
+    initial_state.alert_rules = cfg.alert_rules.clone();
+    initial_state.tray_notifications = cfg.tray_notifications;
+    let has_saved_origin = if let (Some(lat), Some(lon)) = (cfg.home_lat, cfg.home_lon) {
+        let label = cfg
+            .home_label
+            .clone()
+            .unwrap_or_else(|| format!("{:.2}, {:.2}", lat, lon));
+        initial_state.set_home_origin(lat, lon, label);
+        true
+    } else {
+        false
+    };
+
+    let state = Arc::new(RwLock::new(initial_state));
 
     if args.smoke_test {
         let mut live = HybridCapture::new();
@@ -74,8 +110,8 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // Auto-detect PC origin on startup if online (non-blocking)
-    if !args.offline {
+    // Auto-detect PC origin on startup if online and no saved origin is configured
+    if !args.offline && !has_saved_origin {
         let state_geo = Arc::clone(&state);
         thread::spawn(move || {
             if let Some((lat, lon, label)) = crate::osint::detect_local_geoip() {
@@ -119,9 +155,18 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let start_minimized = args.minimized;
     eframe::run_native(
         "PacketAtlas",
         native_options,
-        Box::new(move |cc| Ok(Box::new(GlassTraceApp::new(cc, state, osint)))),
+        Box::new(move |cc| {
+            Ok(Box::new(GlassTraceApp::new(
+                cc,
+                state,
+                osint,
+                cfg,
+                start_minimized,
+            )))
+        }),
     )
 }

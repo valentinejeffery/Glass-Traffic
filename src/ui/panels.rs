@@ -27,6 +27,12 @@ pub enum RightTab {
     Inspector,
 }
 
+#[derive(Debug, Clone)]
+pub enum FirewallAction {
+    BlockIp(String),
+    BlockApp { path: String, name: String },
+}
+
 pub fn risk_color(score: u8) -> Color32 {
     if score >= 60 {
         Color32::from_rgb(239, 68, 68)
@@ -239,7 +245,9 @@ pub fn draw_flows_table(
     search: &mut String,
     selected_ip: &mut Option<String>,
     right_tab: &mut RightTab,
-) {
+) -> Option<FirewallAction> {
+    let mut fw_action = None;
+
     // Filter toolbar
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -277,8 +285,8 @@ pub fn draw_flows_table(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add(
                 egui::TextEdit::singleline(search)
-                    .hint_text("Search IP, app, country, port...")
-                    .desired_width(190.0),
+                    .hint_text("Search IP, domain, app, country...")
+                    .desired_width(210.0),
             );
         });
     });
@@ -317,6 +325,7 @@ pub fn draw_flows_table(
                 return true;
             }
             f.remote_ip.to_lowercase().contains(&q)
+                || f.domain.to_lowercase().contains(&q)
                 || f.process_name.to_lowercase().contains(&q)
                 || f.osint.country.to_lowercase().contains(&q)
                 || f.osint.country_code.to_lowercase().contains(&q)
@@ -357,7 +366,7 @@ pub fn draw_flows_table(
                         "PROTO",
                         "PROCESS",
                         "LOCAL PORT",
-                        "REMOTE ENDPOINT",
+                        "REMOTE ENDPOINT / DOMAIN",
                         "LOCATION / ORG",
                         "IN (RX)",
                         "OUT (TX)",
@@ -393,11 +402,32 @@ pub fn draw_flows_table(
                         } else {
                             flow.process_name.clone()
                         };
-                        ui.label(
+                        let proc_lbl = ui.label(
                             RichText::new(proc_text)
                                 .size(11.5)
                                 .color(Color32::from_rgb(226, 232, 240)),
                         );
+                        proc_lbl.context_menu(|ui| {
+                            if !flow.process_path.is_empty()
+                                && ui
+                                    .button(format!("Block app: {}", flow.process_name))
+                                    .clicked()
+                            {
+                                fw_action = Some(FirewallAction::BlockApp {
+                                    path: flow.process_path.clone(),
+                                    name: flow.process_name.clone(),
+                                });
+                                ui.close_menu();
+                            }
+                            if !flow.osint.is_private
+                                && ui
+                                    .button(format!("Block IP: {}", flow.remote_ip))
+                                    .clicked()
+                            {
+                                fw_action = Some(FirewallAction::BlockIp(flow.remote_ip.clone()));
+                                ui.close_menu();
+                            }
+                        });
 
                         ui.label(
                             RichText::new(format!(":{}", flow.local_port))
@@ -406,7 +436,9 @@ pub fn draw_flows_table(
                                 .color(Color32::from_rgb(148, 163, 184)),
                         );
 
-                        let ep = if flow.remote_port > 0 {
+                        let ep = if !flow.domain.is_empty() && flow.remote_port > 0 {
+                            format!("{}:{} ({})", flow.domain, flow.remote_port, flow.remote_ip)
+                        } else if flow.remote_port > 0 {
                             format!("{}:{}", flow.remote_ip, flow.remote_port)
                         } else {
                             flow.remote_ip.clone()
@@ -423,6 +455,32 @@ pub fn draw_flows_table(
                             *selected_ip = Some(flow.remote_ip.clone());
                             *right_tab = RightTab::Inspector;
                         }
+                        ep_btn.context_menu(|ui| {
+                            if ui.button("Inspect endpoint").clicked() {
+                                *selected_ip = Some(flow.remote_ip.clone());
+                                *right_tab = RightTab::Inspector;
+                                ui.close_menu();
+                            }
+                            if !flow.osint.is_private
+                                && ui
+                                    .button(format!("Block IP: {}", flow.remote_ip))
+                                    .clicked()
+                            {
+                                fw_action = Some(FirewallAction::BlockIp(flow.remote_ip.clone()));
+                                ui.close_menu();
+                            }
+                            if !flow.process_path.is_empty()
+                                && ui
+                                    .button(format!("Block app: {}", flow.process_name))
+                                    .clicked()
+                            {
+                                fw_action = Some(FirewallAction::BlockApp {
+                                    path: flow.process_path.clone(),
+                                    name: flow.process_name.clone(),
+                                });
+                                ui.close_menu();
+                            }
+                        });
 
                         let loc = if flow.osint.is_private {
                             flow.osint.country.clone()
@@ -475,6 +533,8 @@ pub fn draw_flows_table(
                 });
             }
         });
+
+    fw_action
 }
 
 pub fn draw_right_panel(
@@ -485,7 +545,9 @@ pub fn draw_right_panel(
     selected_ip: &mut Option<String>,
     osint: &OsintEngine,
     clear_alerts_clicked: &mut bool,
-) {
+) -> Option<FirewallAction> {
+    let mut fw_action = None;
+
     ui.horizontal(|ui| {
         if ui
             .selectable_label(*tab == RightTab::Alerts, format!("Alerts ({})", alerts.len()))
@@ -519,6 +581,7 @@ pub fn draw_right_panel(
                         let badge_col = match ev.kind {
                             AlertKind::HighRisk => Color32::from_rgb(239, 68, 68),
                             AlertKind::ProxyRelay => Color32::from_rgb(245, 158, 11),
+                            AlertKind::CustomRule => Color32::from_rgb(251, 146, 60),
                             AlertKind::InboundConnection => Color32::from_rgb(34, 211, 238),
                             AlertKind::NewCountry => Color32::from_rgb(168, 85, 247),
                             AlertKind::NewHost => Color32::from_rgb(100, 116, 139),
@@ -560,7 +623,7 @@ pub fn draw_right_panel(
                                 );
                             });
 
-                        if resp.response.interact(egui::Sense::click()).clicked() {
+                        if !ev.ip.is_empty() && resp.response.interact(egui::Sense::click()).clicked() {
                             *selected_ip = Some(ev.ip.clone());
                             *tab = RightTab::Inspector;
                         }
@@ -575,12 +638,17 @@ pub fn draw_right_panel(
                     RichText::new("Select an endpoint to inspect its GeoIP, ASN, and risk details.")
                         .color(Color32::from_rgb(148, 163, 184)),
                 );
-                return;
+                return None;
             };
 
             let info = osint.lookup(&ip);
             let matching_flows: Vec<&Flow> =
                 flows.iter().filter(|f| f.remote_ip == ip).collect();
+            let sniffed_domain = matching_flows
+                .iter()
+                .find(|f| !f.domain.is_empty())
+                .map(|f| f.domain.as_str())
+                .unwrap_or("");
 
             egui::ScrollArea::vertical()
                 .id_salt("inspector_scroll")
@@ -595,6 +663,16 @@ pub fn draw_right_panel(
                                 .color(Color32::from_rgb(34, 211, 238)),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !info.is_private
+                                && ui
+                                    .small_button(
+                                        RichText::new("Block IP")
+                                            .color(Color32::from_rgb(239, 68, 68)),
+                                    )
+                                    .clicked()
+                            {
+                                fw_action = Some(FirewallAction::BlockIp(ip.clone()));
+                            }
                             if ui.small_button("Refresh").clicked() {
                                 osint.refresh(&ip);
                             }
@@ -643,6 +721,9 @@ pub fn draw_right_panel(
                         .num_columns(2)
                         .spacing([8.0, 4.0])
                         .show(ui, |ui| {
+                            if !sniffed_domain.is_empty() {
+                                kv_row(ui, "Domain", sniffed_domain);
+                            }
                             kv_row(
                                 ui,
                                 "Location",
@@ -670,8 +751,8 @@ pub fn draw_right_panel(
                                 "Flags",
                                 &format!(
                                     "Proxy/VPN: {}  |  Hosting: {}",
-                                    if info.is_proxy { "YES" } else { "No" },
-                                    if info.is_hosting { "YES" } else { "No" }
+                                    if info.is_proxy { "Yes" } else { "No" },
+                                    if info.is_hosting { "Yes" } else { "No" }
                                 ),
                             );
                             if let Some(abuse) = info.abuseipdb_score {
@@ -680,12 +761,12 @@ pub fn draw_right_panel(
                             if let Some(vt) = info.virustotal_malicious {
                                 kv_row(ui, "VirusTotal", &format!("{} malicious detections", vt));
                             }
-                            kv_row(ui, "Intel Source", &info.source);
+                            kv_row(ui, "Intel source", &info.source);
                         });
 
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.label(
-                        RichText::new(format!("ACTIVE SOCKETS ({})", matching_flows.len()))
+                        RichText::new(format!("Active sockets ({})", matching_flows.len()))
                             .strong()
                             .size(11.0)
                             .color(Color32::from_rgb(148, 163, 184)),
@@ -720,6 +801,25 @@ pub fn draw_right_panel(
                                         .monospace()
                                         .size(11.0),
                                     );
+                                    if !f.process_path.is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button(
+                                                        RichText::new("Block app")
+                                                            .color(Color32::from_rgb(239, 68, 68)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    fw_action = Some(FirewallAction::BlockApp {
+                                                        path: f.process_path.clone(),
+                                                        name: f.process_name.clone(),
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    }
                                 });
                                 ui.label(
                                     RichText::new(format!(
@@ -767,6 +867,8 @@ pub fn draw_right_panel(
                 });
         }
     }
+
+    fw_action
 }
 
 fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {

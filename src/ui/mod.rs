@@ -1,8 +1,11 @@
 pub mod bandwidth_graph;
 pub mod panels;
+pub mod settings_view;
 pub mod stats_view;
 pub mod world_map;
 
+use crate::config::{apply_start_with_windows, AppConfig};
+use crate::firewall::FirewallManager;
 use crate::osint::{detect_local_geoip, OsintEngine};
 use crate::state::TelemetryState;
 use crate::stats::{ExportCategory, ExportFormat};
@@ -11,8 +14,9 @@ use crate::types::{format_bytes, format_rate};
 use crate::ui::bandwidth_graph::draw_bandwidth_graph;
 use crate::ui::panels::{
     draw_apps_panel, draw_dir_arrow, draw_flows_table, draw_right_panel, DirectionFilter,
-    ProtoFilter, RightTab,
+    FirewallAction, ProtoFilter, RightTab,
 };
+use crate::ui::settings_view::{draw_settings_view, SettingsAction, SettingsUiState};
 use crate::ui::stats_view::{draw_stats_view, StatsUiState};
 use crate::ui::world_map::{draw_world_map, MapStyle, MapViewState, ORIGIN_PRESETS};
 use eframe::egui::{self, Color32, RichText, Stroke};
@@ -24,6 +28,7 @@ use std::time::{Duration, Instant};
 enum MainView {
     LiveMonitor,
     Statistics,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +42,13 @@ impl AppTheme {
         match self {
             AppTheme::ObsidianNavy => "Obsidian",
             AppTheme::CharcoalBlack => "Charcoal",
+        }
+    }
+
+    fn as_config_str(&self) -> &'static str {
+        match self {
+            AppTheme::ObsidianNavy => "obsidian",
+            AppTheme::CharcoalBlack => "charcoal",
         }
     }
 
@@ -66,6 +78,10 @@ pub struct GlassTraceApp {
     state: Arc<RwLock<TelemetryState>>,
     osint: Arc<OsintEngine>,
     tray: TrayHandle,
+    config: AppConfig,
+    settings_ui: SettingsUiState,
+    firewall: FirewallManager,
+    start_minimized: bool,
     allow_exit: bool,
     hidden_to_tray: bool,
     main_view: MainView,
@@ -91,18 +107,34 @@ impl GlassTraceApp {
         cc: &eframe::CreationContext<'_>,
         state: Arc<RwLock<TelemetryState>>,
         osint: Arc<OsintEngine>,
+        config: AppConfig,
+        start_minimized: bool,
     ) -> Self {
-        let initial_theme = AppTheme::CharcoalBlack;
+        let initial_theme = if config.theme == "obsidian" {
+            AppTheme::ObsidianNavy
+        } else {
+            AppTheme::CharcoalBlack
+        };
         apply_theme(&cc.egui_ctx, initial_theme);
         let tray = TrayHandle::start(cc.egui_ctx.clone());
         let (lat, lon, label) = state
             .read()
             .map(|g| (g.home_lat, g.home_lon, g.home_label.clone()))
             .unwrap_or((39.8, -98.5, "Default Origin (US)".to_string()));
+        let mut map_view = MapViewState::default();
+        if config.map_style == "satellite" {
+            map_view.style = MapStyle::Satellite;
+        }
+        let settings_ui = SettingsUiState::from_config(&config);
+        let firewall = FirewallManager::load_or_default();
         Self {
             state,
             osint,
             tray,
+            config,
+            settings_ui,
+            firewall,
+            start_minimized,
             allow_exit: false,
             hidden_to_tray: false,
             main_view: MainView::LiveMonitor,
@@ -115,7 +147,7 @@ impl GlassTraceApp {
             proto_filter: ProtoFilter::All,
             search: String::new(),
             right_tab: RightTab::Alerts,
-            map_view: MapViewState::default(),
+            map_view,
             show_origin_window: false,
             custom_origin_label: label,
             custom_origin_lat: format!("{:.4}", lat),
@@ -131,6 +163,17 @@ impl GlassTraceApp {
 
 impl eframe::App for GlassTraceApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Start minimized to tray when launched with --minimized (e.g. Start with Windows)
+        if self.start_minimized {
+            self.start_minimized = false;
+            if self.tray.supported {
+                self.tray.hide_main_window();
+                self.hidden_to_tray = true;
+                ctx.request_repaint_after(Duration::from_millis(500));
+                return;
+            }
+        }
+
         // Handle native system tray commands (even while window is hidden)
         if self.tray.take_show() {
             self.hidden_to_tray = false;
@@ -183,6 +226,8 @@ impl eframe::App for GlassTraceApp {
         let mut stats_export_req: Option<(ExportCategory, ExportFormat)> = None;
         let mut clear_alerts = false;
         let mut new_origin_update: Option<(f32, f32, String)> = None;
+        let mut fw_action: Option<FirewallAction> = None;
+        let mut settings_action: Option<SettingsAction> = None;
 
         let panel_bg = self.theme.panel_bg();
         let central_bg = self.theme.central_bg();
@@ -220,6 +265,12 @@ impl eframe::App for GlassTraceApp {
                         .clicked()
                     {
                         self.main_view = MainView::Statistics;
+                    }
+                    if ui
+                        .selectable_label(self.main_view == MainView::Settings, "Settings")
+                        .clicked()
+                    {
+                        self.main_view = MainView::Settings;
                     }
 
                     ui.separator();
@@ -477,7 +528,7 @@ impl eframe::App for GlassTraceApp {
                             .inner_margin(8.0),
                     )
                     .show(ctx, |ui| {
-                        draw_right_panel(
+                        if let Some(act) = draw_right_panel(
                             ui,
                             &mut self.right_tab,
                             &snap.alerts,
@@ -485,7 +536,9 @@ impl eframe::App for GlassTraceApp {
                             &mut self.selected_ip,
                             &self.osint,
                             &mut clear_alerts,
-                        );
+                        ) {
+                            fw_action = Some(act);
+                        }
                     });
 
                 // Center Workspace: Map Mode Bar + World Map + Bandwidth Wave Graph + Flows Table
@@ -506,6 +559,8 @@ impl eframe::App for GlassTraceApp {
                                 .clicked()
                             {
                                 self.map_view.style = MapStyle::VectorMap;
+                                self.config.map_style = "map".to_string();
+                                let _ = self.config.save();
                             }
                             if ui
                                 .selectable_label(
@@ -515,6 +570,8 @@ impl eframe::App for GlassTraceApp {
                                 .clicked()
                             {
                                 self.map_view.style = MapStyle::Satellite;
+                                self.config.map_style = "satellite".to_string();
+                                let _ = self.config.save();
                             }
                             if self.map_view.zoom > 1.05 {
                                 ui.separator();
@@ -553,7 +610,7 @@ impl eframe::App for GlassTraceApp {
                         draw_bandwidth_graph(ui, &snap.history);
                         ui.add_space(8.0);
 
-                        draw_flows_table(
+                        if let Some(act) = draw_flows_table(
                             ui,
                             &snap.flows,
                             &mut self.dir_filter,
@@ -562,7 +619,9 @@ impl eframe::App for GlassTraceApp {
                             &mut self.search,
                             &mut self.selected_ip,
                             &mut self.right_tab,
-                        );
+                        ) {
+                            fw_action = Some(act);
+                        }
                     });
             }
             MainView::Statistics => {
@@ -579,6 +638,22 @@ impl eframe::App for GlassTraceApp {
                         }
                     });
             }
+            MainView::Settings => {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .fill(central_bg)
+                            .inner_margin(12.0),
+                    )
+                    .show(ctx, |ui| {
+                        settings_action = draw_settings_view(
+                            ui,
+                            &mut self.config,
+                            &mut self.settings_ui,
+                            &self.firewall,
+                        );
+                    });
+            }
         }
 
         // Apply state mutations outside the read lock
@@ -588,6 +663,8 @@ impl eframe::App for GlassTraceApp {
                 AppTheme::ObsidianNavy => AppTheme::CharcoalBlack,
             };
             apply_theme(ctx, self.theme);
+            self.config.theme = self.theme.as_config_str().to_string();
+            let _ = self.config.save();
         }
         if hide_to_tray {
             self.tray.hide_main_window();
@@ -597,7 +674,46 @@ impl eframe::App for GlassTraceApp {
             if let Ok(mut guard) = self.state.write() {
                 guard.set_home_origin(lat, lon, label.clone());
             }
-            self.show_toast(format!("PC Origin set to {}", label));
+            self.config.home_lat = Some(lat);
+            self.config.home_lon = Some(lon);
+            self.config.home_label = Some(label.clone());
+            let _ = self.config.save();
+            self.show_toast(format!("PC origin set to {}", label));
+        }
+        if let Some(act) = fw_action {
+            let res = match act {
+                FirewallAction::BlockIp(ip) => self.firewall.block_ip(&ip),
+                FirewallAction::BlockApp { path, name } => self.firewall.block_app(&path, &name),
+            };
+            match res {
+                Ok(msg) | Err(msg) => self.show_toast(msg),
+            }
+        }
+        if let Some(act) = settings_action {
+            match act {
+                SettingsAction::SaveSettings => {
+                    self.osint.update_keys(
+                        Some(self.config.abuseipdb_key.clone()),
+                        Some(self.config.vt_key.clone()),
+                    );
+                    if let Ok(mut guard) = self.state.write() {
+                        guard.alert_rules = self.config.alert_rules.clone();
+                        guard.tray_notifications = self.config.tray_notifications;
+                    }
+                    let startup_res = apply_start_with_windows(self.config.start_with_windows);
+                    let save_res = self.config.save();
+                    match (save_res, startup_res) {
+                        (Ok(()), Ok(())) => self.show_toast("Settings saved".to_string()),
+                        (Err(e), _) => self.show_toast(format!("Save failed: {}", e)),
+                        (Ok(()), Err(e)) => {
+                            self.show_toast(format!("Saved, startup update failed: {}", e))
+                        }
+                    }
+                }
+                SettingsAction::UnblockRule(rule_name) => match self.firewall.unblock(&rule_name) {
+                    Ok(msg) | Err(msg) => self.show_toast(msg),
+                },
+            }
         }
         if toggle_pause {
             if let Ok(mut guard) = self.state.write() {
