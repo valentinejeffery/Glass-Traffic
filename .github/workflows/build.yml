@@ -2,10 +2,16 @@ name: Build PacketAtlas
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
@@ -14,26 +20,68 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
       - name: Run tests
         run: cargo test
+
       - name: Build release binary
         run: cargo build --release
-      - name: Build NSIS Windows Installer
+
+      - name: Package portable zip
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target\release\packetatlas.exe" -DestinationPath "dist\packetatlas-windows-x86_64.zip" -Force
+
+      - name: Publish rolling dev-preview release (0 MB Actions storage)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag -f dev-preview "${{ github.sha }}"
+          git push -f origin dev-preview
+          if gh release view dev-preview >/dev/null 2>&1; then
+            gh release edit dev-preview --notes "Latest preview from commit ${{ github.sha }}"
+            gh release upload dev-preview dist/packetatlas-windows-x86_64.zip --clobber
+          else
+            gh release create dev-preview dist/packetatlas-windows-x86_64.zip \
+              --prerelease \
+              --title "Dev Preview (Latest)" \
+              --notes "Latest preview from commit ${{ github.sha }}"
+          fi
+
+      - name: Build NSIS Windows Installer (release tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
           $makensis = Get-Command makensis -ErrorAction SilentlyContinue
           if (-not $makensis) {
-            choco install nsis -y
-            $env:Path += ";C:\Program Files (x86)\NSIS"
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $env:Path += ";C:\Program Files (x86)\NSIS"
+            } else {
+              choco install nsis -y --no-progress
+              $env:Path += ";C:\Program Files (x86)\NSIS"
+            }
           }
-          makensis "/DAPP_VERSION=0.2.0" "/DBINARY_PATH=..\target\release\packetatlas.exe" "/DOUT_FILE=..\PacketAtlas-Setup-0.2.0.exe" installer\packetatlas.nsi
-      - name: Upload NSIS installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: PacketAtlas-Setup-0.2.0-windows-x86_64
-          path: PacketAtlas-Setup-0.2.0.exe
-      - name: Upload standalone packetatlas.exe artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: packetatlas-windows-x86_64
-          path: target/release/packetatlas.exe
+          makensis "/DAPP_VERSION=$version" "/DBINARY_PATH=..\target\release\packetatlas.exe" "/DOUT_FILE=..\dist\PacketAtlas-Setup-$version.exe" installer\packetatlas.nsi
+
+      - name: Publish Versioned GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          VER="${TAG#v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/PacketAtlas-Setup-${VER}.exe" dist/packetatlas-windows-x86_64.zip --clobber
+          else
+            gh release create "$TAG" "dist/PacketAtlas-Setup-${VER}.exe" dist/packetatlas-windows-x86_64.zip \
+              --title "PacketAtlas $TAG" \
+              --generate-notes \
+              --target "${{ github.sha }}" \
+              --latest
+          fi
